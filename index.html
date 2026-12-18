@@ -450,12 +450,26 @@ document.getElementById('header-date').textContent = new Date().toLocaleDateStri
 // ── API ──
 let _cbCounter=0;
 
+// ── CLAVE DE ACCESO ──
+// La clave NO está en el código (el repositorio es público). Se pide una vez
+// en cada dispositivo y se guarda en ese navegador. El Apps Script la comprueba.
+const API_KEY_STORAGE='comrec_pedidos_key';
+function getApiKey(){ try{ return localStorage.getItem(API_KEY_STORAGE)||''; }catch(e){ return ''; } }
+function pedirApiKey(mensaje){
+  const k=prompt(mensaje||'Introduce la clave de acceso de COMREC Pedidos:');
+  if(k===null) return false;
+  try{ localStorage.setItem(API_KEY_STORAGE,k.trim()); }catch(e){}
+  return true;
+}
+function esErrorClave(res){ return res && res.ok===false && /unauthori[sz]ed|clave/i.test(String(res.error||'')); }
+
 // Llamada JSONP base (sin reintentos)
 function _jsonpOnce(params, timeoutMs) {
   return new Promise((resolve,reject) => {
     const cbName='cb_'+(++_cbCounter)+'_'+Date.now();
     const url=new URL(API);
     Object.entries(params).forEach(([k,v])=>url.searchParams.append(k,String(v)));
+    const apiKey=getApiKey(); if(apiKey) url.searchParams.append('key',apiKey);
     url.searchParams.append('callback',cbName);
     let done=false;
     const cleanup=()=>{ const s=document.getElementById(cbName); if(s&&s.parentNode)s.parentNode.removeChild(s); delete window[cbName]; };
@@ -487,7 +501,14 @@ async function processWriteQueue() {
   while (writeQueue.length) {
     const params = writeQueue.shift();
     try {
-      await _jsonpOnce(params, 30000);
+      const res = await _jsonpOnce(params, 30000);
+      if (esErrorClave(res)) {
+        // Clave rechazada: no se pierde la escritura, se queda en cola y se avisa
+        writeQueue.unshift(params);
+        setStatus('err', '🔒 Clave incorrecta: cambios sin guardar');
+        writeBusy = false;
+        return;
+      }
     } catch(err) {
       console.warn('Write failed, re-queueing:', params, err.message);
       writeQueue.unshift(params); // reencolar al frente
@@ -511,10 +532,11 @@ async function readAll(forceRefresh = false) {
         await new Promise(r => setTimeout(r, wait));
       }
       const res = await _jsonpOnce(params, 45000);
+      if (esErrorClave(res)) { const e = new Error('unauthorized'); e.auth = true; throw e; }
       if (!res || res.ok === false) throw new Error(res?.error || 'Respuesta inválida');
       return res;
     } catch(err) {
-      if (attempt === 3) throw err;
+      if (err.auth || attempt === 3) throw err;
     }
   }
 }
@@ -615,6 +637,13 @@ async function cargarDatos(forceRefresh = false) {
     renderHistorialPedidos();
 
   } catch(err) {
+    if (err.auth) {
+      showLoading(false);
+      setStatus('err', '🔒 Clave incorrecta — ↺ Reintentar');
+      const msgClave = getApiKey() ? 'La clave de acceso no es correcta. Vuelve a escribirla:' : undefined;
+      if (pedirApiKey(msgClave)) return cargarDatos(forceRefresh);
+      return;
+    }
     const msg = err.message.includes('Timeout')
       ? '✗ Timeout — ↺ Reintentar'
       : '✗ Sin conexión — ↺ Reintentar';
@@ -664,7 +693,11 @@ function goTab(name) {
 })();
 
 // ── SELECTS ──
-function fillSelect(id,items,empty){ const s=document.getElementById(id); const prev=s.value; s.innerHTML=`<option value="">${empty}</option>`+items.map(v=>`<option value="${v}">${v}</option>`).join(''); if(prev)s.value=prev; }
+// ── SEGURIDAD: escapar textos antes de insertarlos en el HTML ──
+function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
+// Para textos dentro de '...' en atributos onclick
+function jsq(v){return esc(String(v??'').replace(/\\/g,'\\\\').replace(/'/g,"\\'").replace(/\r?\n/g,' '));}
+function fillSelect(id,items,empty){ const s=document.getElementById(id); const prev=s.value; s.innerHTML=`<option value="">${empty}</option>`+items.map(v=>`<option value="${esc(v)}">${esc(v)}</option>`).join(''); if(prev)s.value=prev; }
 function populateSelects(){
   fillSelect('p-cliente',listas.clientes,'— Cliente —');
   const clientesActivos=[...new Set(pedidos.filter(p=>p.activo&&p.cantEntregada<p.cantPedida*(1+TOLERANCIA_PCT)).map(p=>p.cliente))].sort((a,b)=>a.localeCompare(b,'es'));
@@ -678,7 +711,7 @@ function addMatLine(){
   matLineCount++;
   const id='ml-'+matLineCount;
   const div=document.createElement('div'); div.id=id; div.className='mat-line';
-  div.innerHTML=`<select class="ml-mat">${listas.materiales.map(m=>`<option>${m}</option>`).join('')}</select>
+  div.innerHTML=`<select class="ml-mat">${listas.materiales.map(m=>`<option>${esc(m)}</option>`).join('')}</select>
     <input type="number" class="ml-precio" placeholder="Precio €/Tn" min="0" step="0.01">
     <input type="number" class="ml-cant" placeholder="Cant. (Tn)" min="0" step="0.1">
     <button class="btn btn-danger" onclick="document.getElementById('${id}').remove()">✕</button>`;
@@ -754,9 +787,9 @@ function renderPedidos(){
     const cls=pct>=100?'prog-green':'prog-amber';
     return `<tr>
       <td><input type="checkbox" class="toggle-check" checked onchange="toggleActivo(${p.rowIndex},this.checked)" title="Desactivar pedido"></td>
-      <td style="font-family:var(--mono);font-weight:500">${p.num}</td>
-      <td style="font-family:var(--mono)">${p.fechaCreacion}</td>
-      <td>${p.cliente}</td><td>${p.material}</td>
+      <td style="font-family:var(--mono);font-weight:500">${esc(p.num)}</td>
+      <td style="font-family:var(--mono)">${esc(p.fechaCreacion)}</td>
+      <td>${esc(p.cliente)}</td><td>${esc(p.material)}</td>
       <td style="text-align:right;font-family:var(--mono)">${p.precio.toLocaleString('es-ES',{minimumFractionDigits:2})} €</td>
       <td style="text-align:right;font-family:var(--mono)">${p.cantPedida.toLocaleString('es-ES',{maximumFractionDigits:1})}</td>
       <td style="text-align:right;font-family:var(--mono);color:var(--accent);font-weight:500">${p.cantEntregada.toLocaleString('es-ES',{maximumFractionDigits:1})}</td>
@@ -966,9 +999,9 @@ async function guardarEntregaExcel() {
     p.activo   = false;
     p.fechaFin = today();
     enqueueWrite({ action: 'desactivarPedido', row: p.rowIndex });
-    showMsg(msgOk, `✓ Entrega importada y pedido ${p.num} completado automáticamente.`);
+    showMsg(msgOk, `✓ Entrega importada y pedido ${esc(p.num)} completado automáticamente.`);
   } else {
-    showMsg(msgOk, `✓ Entrega importada: ${cantidad} Tn de ${p.material} en pedido ${p.num}.`);
+    showMsg(msgOk, `✓ Entrega importada: ${cantidad} Tn de ${esc(p.material)} en pedido ${esc(p.num)}.`);
   }
   cancelarExcel();
   populateSelects(); renderPedidos();
@@ -999,14 +1032,14 @@ function renderEntregasView(){
   const view=document.getElementById('entregas-view');
   if(!cliente||!material){view.innerHTML=`<div class="placeholder-box"><span class="placeholder-icon">🔍</span>Selecciona cliente y material para ver los pedidos activos pendientes</div>`;return;}
   const peds=pedidos.filter(p=>p.activo&&p.cliente===cliente&&p.material===material&&p.cantEntregada<p.cantPedida*(1+TOLERANCIA_PCT));
-  if(!peds.length){view.innerHTML=`<div class="placeholder-box"><span class="placeholder-icon">✅</span>No hay pedidos activos pendientes para ${cliente} · ${material}</div>`;return;}
+  if(!peds.length){view.innerHTML=`<div class="placeholder-box"><span class="placeholder-icon">✅</span>No hay pedidos activos pendientes para ${esc(cliente)} · ${esc(material)}</div>`;return;}
 
   const totalPed=peds.reduce((s,p)=>s+p.cantPedida,0);
   const totalEnt=peds.reduce((s,p)=>s+p.cantEntregada,0);
   const pctTotal=totalPed?Math.round(totalEnt/totalPed*100):0;
 
   let html=`<div class="pedido-block"><div class="pedido-block-head">
-    <span class="pedido-meta" style="font-weight:600">${cliente} · ${material}</span>
+    <span class="pedido-meta" style="font-weight:600">${esc(cliente)} · ${esc(material)}</span>
     <div class="pedido-stats">
       <span class="pedido-stat">Total pedido: <span>${totalPed.toLocaleString('es-ES',{maximumFractionDigits:1})} Tn</span></span>
       <span class="pedido-stat green">Entregado: <span>${totalEnt.toLocaleString('es-ES',{maximumFractionDigits:1})} Tn</span></span>
@@ -1026,7 +1059,7 @@ function renderEntregasView(){
 
     html+=`<div style="border-top:2px solid ${border};background:${bg}">
       <div style="padding:10px 16px;background:${bgHead};display:flex;align-items:center;gap:12px;flex-wrap:wrap">
-        <span class="pedido-num">${p.num}</span>
+        <span class="pedido-num">${esc(p.num)}</span>
         <span style="font-family:var(--mono);font-size:13px;background:white;border:1px solid ${border};border-radius:var(--radius);padding:3px 10px;font-weight:600">${p.precio.toLocaleString('es-ES',{minimumFractionDigits:2})} €/Tn</span>
         <div style="display:flex;gap:16px;margin-left:auto;flex-wrap:wrap">
           <span class="pedido-stat">Pedido: <span>${p.cantPedida.toLocaleString('es-ES',{maximumFractionDigits:1})} Tn</span></span>
@@ -1047,20 +1080,20 @@ function renderEntregasView(){
       <div class="accordion-body" id="${accId}">
         ${entsLinea.length?`<table><thead><tr><th>Fecha</th><th style="text-align:right">Cantidad (Tn)</th><th>Observaciones</th><th style="text-align:center">Acciones</th></tr></thead>
         <tbody>${entsLinea.map(e=>`<tr id="ent-row-${e.rowIndex}">
-          <td style="font-family:var(--mono)">${e.fecha}</td>
+          <td style="font-family:var(--mono)">${esc(e.fecha)}</td>
           <td style="text-align:right;font-family:var(--mono);font-weight:500">${e.cantidad.toLocaleString('es-ES',{maximumFractionDigits:1})}</td>
-          <td style="color:var(--text2)">${e.obs||'—'}</td>
+          <td style="color:var(--text2)">${esc(e.obs||'—')}</td>
           <td style="text-align:center;white-space:nowrap">
-            <button class="btn-sm" style="font-size:11px;padding:3px 8px;margin-right:4px" onclick="mostrarEdicionInline(${e.rowIndex},${p.rowIndex},'${e.fecha}',${e.cantidad},'${(e.obs||'').replace(/'/g,"\\'")}')">✏️ Editar</button>
+            <button class="btn-sm" style="font-size:11px;padding:3px 8px;margin-right:4px" onclick="mostrarEdicionInline(${e.rowIndex},${p.rowIndex},'${jsq(e.fecha)}',${e.cantidad},'${jsq(e.obs||'')}')">✏️ Editar</button>
             <button class="btn-danger" style="font-size:11px;padding:3px 8px" onclick="eliminarEntrega(${e.rowIndex},${p.rowIndex},${e.cantidad})">🗑 Eliminar</button>
           </td>
         </tr>
         <tr id="ent-edit-${e.rowIndex}" style="display:none;background:rgba(255,255,255,.8)">
           <td colspan="4" style="padding:10px 14px">
             <div style="display:grid;grid-template-columns:150px 110px 1fr auto auto;gap:8px;align-items:end">
-              <div class="field"><label>Fecha</label><input type="date" id="edit-fecha-${e.rowIndex}" value="${e.fecha}"></div>
+              <div class="field"><label>Fecha</label><input type="date" id="edit-fecha-${e.rowIndex}" value="${esc(e.fecha)}"></div>
               <div class="field"><label>Cantidad (Tn)</label><input type="number" id="edit-cant-${e.rowIndex}" value="${e.cantidad}" min="0" step="0.1"></div>
-              <div class="field"><label>Observaciones</label><input type="text" id="edit-obs-${e.rowIndex}" value="${e.obs||''}"></div>
+              <div class="field"><label>Observaciones</label><input type="text" id="edit-obs-${e.rowIndex}" value="${esc(e.obs||'')}"></div>
               <div class="field"><label style="opacity:0">_</label><button class="btn btn-success" style="font-size:12px;padding:6px 14px" onclick="guardarEdicionInline(${e.rowIndex},${p.rowIndex},${e.cantidad})">💾 Guardar</button></div>
               <div class="field"><label style="opacity:0">_</label><button class="btn btn-secondary" style="font-size:12px;padding:6px 14px" onclick="cancelarEdicion(${e.rowIndex})">✕</button></div>
             </div>
@@ -1073,7 +1106,7 @@ function renderEntregasView(){
         <div class="field"><label>Cantidad (Tn, máx. ${pend.toFixed(1)})</label><input type="number" id="cant-${p.rowIndex}" min="0.1" max="${pend+p.cantPedida*TOLERANCIA_PCT}" step="0.1" placeholder="0.0"></div>
         <div class="field"><label>Observaciones</label><input type="text" id="obs-${p.rowIndex}" placeholder="Nota opcional..."></div>
         <div class="field"><label style="opacity:0">_</label>
-          <button class="btn btn-success" onclick="registrarEntrega(${p.rowIndex},'${p.num}','${p.cliente}','${p.material}',${pend})">✓ Registrar</button>
+          <button class="btn btn-success" onclick="registrarEntrega(${p.rowIndex},'${jsq(p.num)}','${jsq(p.cliente)}','${jsq(p.material)}',${pend})">✓ Registrar</button>
         </div>
       </div>
     </div>`;
@@ -1121,9 +1154,9 @@ async function registrarEntrega(rowIndex,num,cliente,material,pend){
     pedido.activo   = false;
     pedido.fechaFin = today();
     enqueueWrite({ action: 'desactivarPedido', row: rowIndex });
-    showMsg(msgOk, `✓ Entrega registrada. ¡Pedido ${num} completado y cerrado automáticamente!`);
+    showMsg(msgOk, `✓ Entrega registrada. ¡Pedido ${esc(num)} completado y cerrado automáticamente!`);
   } else {
-    showMsg(msgOk, `✓ Entrega registrada: ${cantidad.toFixed(1)} Tn en ${num}.`);
+    showMsg(msgOk, `✓ Entrega registrada: ${cantidad.toFixed(1)} Tn en ${esc(num)}.`);
   }
 
   document.getElementById('hbadge').textContent = entregas.length;
@@ -1237,11 +1270,11 @@ function renderHistorialEntregas(){
     const pedido=pedidos.find(p=>p.num===e.num&&p.material===e.material);
     const pedRowIndex=pedido?pedido.rowIndex:0;
     return `<tr id="hedit-data-${e.rowIndex}">
-      <td style="font-family:var(--mono)">${e.fecha}</td>
-      <td style="font-family:var(--mono);font-weight:500">${e.num}</td>
-      <td>${e.mes} ${e.anyo}</td><td>${e.cliente}</td><td>${e.material}</td>
+      <td style="font-family:var(--mono)">${esc(e.fecha)}</td>
+      <td style="font-family:var(--mono);font-weight:500">${esc(e.num)}</td>
+      <td>${esc(e.mes)} ${esc(e.anyo)}</td><td>${esc(e.cliente)}</td><td>${esc(e.material)}</td>
       <td style="text-align:right;font-family:var(--mono);font-weight:500">${e.cantidad.toLocaleString('es-ES',{maximumFractionDigits:1})}</td>
-      <td style="color:var(--text2)">${e.obs||'—'}</td>
+      <td style="color:var(--text2)">${esc(e.obs||'—')}</td>
       <td style="text-align:center;white-space:nowrap">
         <button class="btn-sm" style="font-size:11px;padding:3px 8px;margin-right:4px" onclick="editarEntregaHistorial(${e.rowIndex},${pedRowIndex},${e.cantidad})">✏️</button>
         <button class="btn-danger" style="font-size:11px;padding:3px 8px" onclick="eliminarEntregaHistorial(${e.rowIndex},${pedRowIndex},${e.cantidad})">🗑</button>
@@ -1250,9 +1283,9 @@ function renderHistorialEntregas(){
     <tr id="hedit-row-${e.rowIndex}" style="display:none;background:var(--accent-light)">
       <td colspan="8" style="padding:10px 14px">
         <div style="display:grid;grid-template-columns:150px 110px 1fr auto auto;gap:8px;align-items:end">
-          <div class="field"><label>Fecha</label><input type="date" id="hedit-fecha-${e.rowIndex}" value="${e.fecha}"></div>
+          <div class="field"><label>Fecha</label><input type="date" id="hedit-fecha-${e.rowIndex}" value="${esc(e.fecha)}"></div>
           <div class="field"><label>Cantidad (Tn)</label><input type="number" id="hedit-cant-${e.rowIndex}" value="${e.cantidad}" min="0" step="0.1"></div>
-          <div class="field"><label>Observaciones</label><input type="text" id="hedit-obs-${e.rowIndex}" value="${e.obs||''}"></div>
+          <div class="field"><label>Observaciones</label><input type="text" id="hedit-obs-${e.rowIndex}" value="${esc(e.obs||'')}"></div>
           <div class="field"><label style="opacity:0">_</label><button class="btn btn-success" style="font-size:12px;padding:6px 14px" onclick="guardarEdicionHistorial(${e.rowIndex},${pedRowIndex},${e.cantidad})">💾 Guardar</button></div>
           <div class="field"><label style="opacity:0">_</label><button class="btn btn-secondary" style="font-size:12px;padding:6px 14px" onclick="document.getElementById('hedit-row-${e.rowIndex}').style.display='none'">✕</button></div>
         </div>
@@ -1322,10 +1355,10 @@ function renderHistorialPedidos(){
   ${inactivos.map(p=>{
     const pct=p.cantPedida?Math.round(p.cantEntregada/p.cantPedida*100):0;
     return `<tr>
-      <td style="font-family:var(--mono)">${p.fechaCreacion}</td>
-      <td style="font-family:var(--mono)">${p.fechaFin||'—'}</td>
-      <td style="font-family:var(--mono);font-weight:500">${p.num}</td>
-      <td>${p.cliente}</td><td>${p.material}</td>
+      <td style="font-family:var(--mono)">${esc(p.fechaCreacion)}</td>
+      <td style="font-family:var(--mono)">${esc(p.fechaFin||'—')}</td>
+      <td style="font-family:var(--mono);font-weight:500">${esc(p.num)}</td>
+      <td>${esc(p.cliente)}</td><td>${esc(p.material)}</td>
       <td style="text-align:right;font-family:var(--mono)">${p.precio.toLocaleString('es-ES',{minimumFractionDigits:2})} €</td>
       <td style="text-align:right;font-family:var(--mono)">${p.cantPedida.toLocaleString('es-ES',{maximumFractionDigits:1})}</td>
       <td style="text-align:right;font-family:var(--mono);color:var(--accent);font-weight:500">${p.cantEntregada.toLocaleString('es-ES',{maximumFractionDigits:1})}</td>
@@ -1339,7 +1372,7 @@ function renderHistorialPedidos(){
 function renderTags(){
   const rt=(key,items,col)=>{
     const wrap=document.getElementById('tags-'+key);
-    wrap.innerHTML=items.map(v=>`<span class="tag">${v}<button onclick="removeLista('${key}',${col},'${v}')">×</button></span>`).join('')||'<span style="font-size:12px;color:var(--text3)">Sin elementos</span>';
+    wrap.innerHTML=items.map(v=>`<span class="tag">${esc(v)}<button onclick="removeLista('${key}',${col},'${jsq(v)}')">×</button></span>`).join('')||'<span style="font-size:12px;color:var(--text3)">Sin elementos</span>';
   };
   rt('cliente',listas.clientes,1); rt('material',listas.materiales,2);
 }
@@ -1354,7 +1387,7 @@ async function addLista(key,col){
   else { listas.materiales.push(val); listas.materiales.sort((a,b) => a.localeCompare(b,'es')); }
   enqueueWrite({ action: 'appendListItem', col, value: val });
   renderTags(); populateSelects();
-  showMsg(ok, `✓ "${val}" añadido.`);
+  showMsg(ok, `✓ "${esc(val)}" añadido.`);
 }
 async function removeLista(key,col,val){
   if(!confirm(`¿Eliminar "${val}"?`)) return;
@@ -1382,7 +1415,7 @@ function initAnalitica(){
   ['a-material-periodo','a-cliente-periodo'].forEach(id=>{
     const sel=document.getElementById(id); if(!sel) return;
     const prev=sel.value;
-    sel.innerHTML='<option value="">Todos los períodos</option>'+periodos.map(ym=>`<option value="${ym}">${ymToLabel(ym)}</option>`).join('');
+    sel.innerHTML='<option value="">Todos los períodos</option>'+periodos.map(ym=>`<option value="${esc(ym)}">${esc(ymToLabel(ym))}</option>`).join('');
     if(prev) sel.value=prev;
   });
   renderVistaMaterial();
@@ -1429,7 +1462,7 @@ function renderResumenMaterial(periodo){
         <td style="padding:5px 6px;border-bottom:1px solid var(--border)">
           <div style="display:flex;align-items:center;gap:5px">
             <span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${COLORS[i%COLORS.length]};flex-shrink:0"></span>
-            <span style="font-size:11px;color:var(--text)">${mat}</span>
+            <span style="font-size:11px;color:var(--text)">${esc(mat)}</span>
           </div>
         </td>
         <td style="text-align:right;padding:5px 6px;font-family:var(--mono);font-size:11px;border-bottom:1px solid var(--border)">${v.total.toLocaleString('es-ES',{maximumFractionDigits:1})}</td>
@@ -1514,7 +1547,7 @@ function renderDetalleMaterial(mat, periodo){
   const pedsActivos = pedidos.filter(p=>p.material===mat&&p.activo);
 
   if(!pedidos.filter(p=>p.material===mat).length){
-    wrap.innerHTML=`<div class="placeholder-box" style="margin-bottom:16px"><span class="placeholder-icon">📭</span>No hay pedidos de <b>${mat}</b></div>`;
+    wrap.innerHTML=`<div class="placeholder-box" style="margin-bottom:16px"><span class="placeholder-icon">📭</span>No hay pedidos de <b>${esc(mat)}</b></div>`;
     return;
   }
 
@@ -1580,7 +1613,7 @@ function renderDetalleMaterial(mat, periodo){
           <div style="flex:1">
             ${clientesEnt.map(([cli,v],i)=>`<div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
               <div style="width:9px;height:9px;border-radius:50%;background:${COLORS[i%COLORS.length]};flex-shrink:0"></div>
-              <div style="flex:1;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${cli}</div>
+              <div style="flex:1;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(cli)}</div>
               <div style="font-family:var(--mono);font-size:10px;font-weight:600;color:var(--accent)">${v.toLocaleString('es-ES',{maximumFractionDigits:1})}</div>
               <div style="font-family:var(--mono);font-size:10px;color:var(--text3);min-width:28px;text-align:right">${totalEntPeriodo?Math.round(v/totalEntPeriodo*100):0}%</div>
             </div>`).join('')}
@@ -1600,7 +1633,7 @@ function renderDetalleMaterial(mat, periodo){
           <div style="flex:1">
             ${clientesPend.map(([cli,v],i)=>`<div style="display:flex;align-items:center;gap:6px;margin-bottom:6px">
               <div style="width:9px;height:9px;border-radius:50%;background:${COLORS[i%COLORS.length]};flex-shrink:0"></div>
-              <div style="flex:1;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${cli}</div>
+              <div style="flex:1;font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(cli)}</div>
               <div style="font-family:var(--mono);font-size:10px;font-weight:600;color:var(--warn)">${v.toLocaleString('es-ES',{maximumFractionDigits:1})}</div>
               <div style="font-family:var(--mono);font-size:10px;color:var(--text3);min-width:28px;text-align:right">${totalPendiente?Math.round(v/totalPendiente*100):0}%</div>
             </div>`).join('')}
@@ -1664,12 +1697,12 @@ function renderAnaliticaCliente(){
     const mats=Object.entries(porMaterial).sort((a,b)=>a[0].localeCompare(b[0],'es'));
     const colP='#2a5c45',colO='#5b9bd5',colPend='#e07b39';
     wrapDetalle.innerHTML=`<div class="card" style="padding:16px;margin-bottom:16px">
-      <div class="sec-label" style="margin-bottom:12px">Detalle — ${cli}${periodo?' · '+ymToLabel(periodo):''}</div>
+      <div class="sec-label" style="margin-bottom:12px">Detalle — ${esc(cli)}${periodo?' · '+ymToLabel(periodo):''}</div>
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px">
         ${mats.map(([mat,v],idx)=>{
           const t=v.pedido;
           return `<div style="text-align:center;padding:10px;background:var(--bg);border-radius:var(--radius);border:1px solid var(--border)">
-            <div style="font-weight:600;font-size:11px;margin-bottom:8px">${mat}</div>
+            <div style="font-weight:600;font-size:11px;margin-bottom:8px">${esc(mat)}</div>
             <canvas id="pie-clidet-${idx}" width="140" height="140" style="max-width:100%"></canvas>
             <div style="font-family:var(--mono);font-size:10px;line-height:1.7;margin-top:6px">
               ${periodo?`<div style="color:${colP}">${v.entPeriodo.toLocaleString('es-ES',{maximumFractionDigits:1})} Tn (${t?Math.round(v.entPeriodo/t*100):0}%)</div>`:''}
@@ -1698,7 +1731,7 @@ function renderAnaliticaCliente(){
         <div style="position:relative;height:360px"><canvas id="bar-clientes"></canvas></div>
         <div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:12px">
           ${matsUsados.map((m,i)=>`<span style="display:flex;align-items:center;gap:4px;font-size:10px">
-            <span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${COLORS[i%COLORS.length]}"></span>${m}
+            <span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${COLORS[i%COLORS.length]}"></span>${esc(m)}
           </span>`).join('')}
         </div>
       </div>
@@ -1716,7 +1749,7 @@ function renderAnaliticaCliente(){
               <td style="padding:5px;border-bottom:1px solid var(--border)">
                 <div style="display:flex;align-items:center;gap:5px">
                   <span style="display:inline-block;width:8px;height:8px;border-radius:2px;background:${COLORS[i%COLORS.length]};flex-shrink:0"></span>
-                  <span style="font-size:11px">${mat}</span>
+                  <span style="font-size:11px">${esc(mat)}</span>
                 </div>
               </td>
               <td style="text-align:right;padding:5px;font-family:var(--mono);font-size:11px;border-bottom:1px solid var(--border)">${tot.toLocaleString('es-ES',{maximumFractionDigits:1})}</td>
