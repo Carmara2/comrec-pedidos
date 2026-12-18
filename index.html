@@ -98,6 +98,69 @@ tbody tr:last-child td{border-bottom:none}tbody tr:hover td{background:var(--bg)
 @keyframes spin{to{transform:rotate(360deg)}}
 .footer{text-align:center;padding:8px;font-family:var(--mono);font-size:10px;color:var(--text3);border-top:1px solid var(--border);background:var(--surface)}
 .toggle-check{width:20px;height:20px;cursor:pointer;accent-color:var(--accent)}
+/* ── RESPONSIVE (tablet y móvil) ── */
+canvas{max-width:100%}
+@media (max-width:900px){
+  .header{padding:6px 12px;gap:8px;min-height:48px;flex-wrap:wrap}
+  #logo-img{height:40px!important}
+  .header-date{margin-left:0!important}
+  .layout{flex-direction:column;min-height:0}
+  .sidebar{position:sticky;top:0;z-index:50;width:100%;min-width:0;flex-direction:row;overflow-x:auto;padding:0;gap:0;border-right:none;border-bottom:1px solid var(--border);box-shadow:0 2px 6px rgba(0,0,0,.05);scrollbar-width:none;-webkit-overflow-scrolling:touch}
+  .sidebar::-webkit-scrollbar{display:none}
+  .nav-label{display:none}
+  .nav-btn{width:auto;flex:0 0 auto;white-space:nowrap;padding:12px 14px;border-left:none;border-bottom:2px solid transparent}
+  .nav-btn.active{border-bottom-color:var(--accent)}
+  .main{padding:16px 12px;overflow:visible;min-width:0}
+  .page-header{flex-wrap:wrap;gap:4px 12px;margin-bottom:16px;padding-bottom:12px}
+  .page-title{font-size:19px}
+  .card{padding:14px}
+  .card-noPad{padding:0}
+  .card-header{flex-wrap:wrap;gap:8px;padding:10px 14px}
+  .g2,.g3,.g5{grid-template-columns:1fr}
+  .g4{grid-template-columns:1fr 1fr}
+  /* Rejillas generadas con estilos en línea */
+  [style*="grid-template-columns:1fr 1fr"],[style*="grid-template-columns:1fr 360px"],[style*="grid-template-columns:1fr 340px"]{grid-template-columns:1fr!important}
+  [style*="repeat(4,1fr)"],[style*="repeat(5,1fr)"]{grid-template-columns:1fr 1fr!important}
+  [style*="150px 110px"],.entrega-registro{grid-template-columns:1fr 1fr!important}
+  [style*="150px 110px"]>:nth-child(3),.entrega-registro>:nth-child(3),.entrega-registro>:nth-child(4){grid-column:1/-1}
+  [style*="150px 110px"] label[style*="opacity:0"],.entrega-registro label[style*="opacity:0"]{display:none}
+  .entrega-registro .btn{width:100%;justify-content:center}
+  /* Campos: 16px evita el zoom automático de iOS */
+  .field input,.field select,.mat-line select,.mat-line input{font-size:16px;padding:9px 10px}
+  .btn{padding:10px 16px}
+  .btn-sm,.btn-danger,.btn-export{min-height:34px}
+  .mat-line{grid-template-columns:1fr 1fr auto}
+  .mat-line select{grid-column:1/-1}
+  .row-end{flex-wrap:wrap}
+  .row-end .btn{flex:1 1 auto;justify-content:center}
+  /* Tablas: desplazamiento horizontal dentro de su tarjeta */
+  table{display:block;overflow-x:auto;-webkit-overflow-scrolling:touch}
+  thead th,tbody td{padding:8px 10px}
+  tbody td{white-space:nowrap}
+  tbody td[colspan]{white-space:normal}
+  /* Formularios de edición dentro de tablas: se quedan visibles aunque la tabla se desplace */
+  td[colspan]>div[style*="150px 110px"]{position:sticky;left:10px;width:calc(100vw - 72px);max-width:calc(100vw - 72px)}
+  .pedido-stats{margin-left:0;width:100%;gap:8px 14px}
+  .pedido-block-head{padding:10px 12px;gap:8px 12px}
+  /* Importación Excel */
+  #xlsx-preview>div[style*="flex"]>.field{flex:1 1 100%}
+  #xlsx-preview input{width:100%!important}
+  #xlsx-preview label[style*="opacity:0"]{display:none}
+  #xlsx-preview .btn{width:100%;justify-content:center}
+  .placeholder-box{padding:2rem 1rem}
+  .loading-box{padding:1.5rem 2rem;margin:0 16px}
+}
+@media (max-width:600px){
+  .header-date{display:none}
+  .header-status{font-size:10px}
+  .stat-value{font-size:20px}
+  .stat-card{padding:10px 12px}
+  div:has(>canvas[id^="pie-"]){flex-direction:column;align-items:stretch!important}
+  div:has(>canvas[id^="pie-"])>canvas{align-self:center}
+  div:has(>canvas[id^="pie-"])>div{width:100%}
+  #panel-analitica>div[style*="display:flex"]{flex-wrap:wrap}
+  #panel-analitica>div[style*="display:flex"]>.btn{flex:1 1 auto;justify-content:center}
+}
 </style>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 </head>
@@ -577,7 +640,28 @@ function goTab(name) {
   if(name==='historial-pedidos') renderHistorialPedidos();
   if(name==='analitica') initAnalitica();
   if(name==='listas') renderTags();
+  if(window.innerWidth<=900){
+    const act=document.querySelector('.nav-btn.active');
+    if(act&&act.scrollIntoView) act.scrollIntoView({inline:'center',block:'nearest',behavior:'smooth'});
+    window.scrollTo({top:0,behavior:'smooth'});
+  }
 }
+
+// ── REDIBUJAR GRÁFICAS AL GIRAR O REDIMENSIONAR LA PANTALLA ──
+(function(){
+  let lastW=window.innerWidth, t=null;
+  window.addEventListener('resize',()=>{
+    if(Math.abs(window.innerWidth-lastW)<40) return;
+    clearTimeout(t);
+    t=setTimeout(()=>{
+      lastW=window.innerWidth;
+      const pa=document.getElementById('panel-analitica');
+      if(!pa||!pa.classList.contains('active')) return;
+      const vc=document.getElementById('vista-cliente');
+      setVistaAnalitica(vc&&vc.style.display==='block'?'cliente':'material');
+    },250);
+  });
+})();
 
 // ── SELECTS ──
 function fillSelect(id,items,empty){ const s=document.getElementById(id); const prev=s.value; s.innerHTML=`<option value="">${empty}</option>`+items.map(v=>`<option value="${v}">${v}</option>`).join(''); if(prev)s.value=prev; }
